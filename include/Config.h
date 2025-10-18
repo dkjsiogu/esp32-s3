@@ -22,13 +22,13 @@
 #define IMU_I2C_ADDRESS 0x69  // AD0 接 3.3V
 
 // ========== 串口配置 ==========
-#define SERIAL_BAUD_RATE 115200
+#define SERIAL_BAUD_RATE 921600
 
 // ========== IMU 传感器配置 ==========
 #define IMU_ACCEL_RANGE ICM42688::gpm8     // 加速度计量程 ±8g
 #define IMU_GYRO_RANGE ICM42688::dps500    // 陀螺仪量程 ±500 度/秒
-#define IMU_ACCEL_ODR ICM42688::odr100     // 加速度计输出速率 100Hz
-#define IMU_GYRO_ODR ICM42688::odr100      // 陀螺仪输出速率 100Hz
+#define IMU_ACCEL_ODR ICM42688::odr1k      // 加速度计输出速率 1000Hz
+#define IMU_GYRO_ODR ICM42688::odr1k       // 陀螺仪输出速率 1000Hz
 
 // ========== ROS 配置 ==========
 #define ROS_NODE_NAME "imu_publisher_node"
@@ -38,7 +38,7 @@
 #define IMU_FRAME_ID "imu_link"
 
 // ========== 定时配置 ==========
-#define IMU_PUBLISH_INTERVAL_MS 10        // IMU 发布间隔 (10ms = 100Hz)
+#define IMU_PUBLISH_INTERVAL_MS 1         // IMU 发布间隔 (1ms = 1000Hz)
 #define TIME_PUBLISH_INTERVAL_MS 1000     // 时间发布间隔 (1000ms = 1Hz)
 #define TIME_SYNC_TIMEOUT_MS 1000         // 时间同步超时
 #define TIME_SYNC_RETRY_INTERVAL_MS 5000  // 时间同步重试间隔
