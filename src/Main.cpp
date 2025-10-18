@@ -1,167 +1,112 @@
+/**
+ * @file Main.cpp
+ * @brief ESP32-S3 MicroROS IMU 数据发布节点
+ * 
+ * 功能说明:
+ * - 读取 ICM42688 IMU 传感器数据
+ * - 通过 MicroROS 发布到 ROS2 话题 /imu/data
+ * - 支持时间同步和时间戳发布
+ * - 可在 RViz 中可视化 IMU 数据
+ * 
+ * 架构设计:
+ * - ICM42688Sensor: 传感器硬件抽象层
+ * - MicroROSManager: ROS 节点和通信管理
+ * - IMUPublisher: IMU 数据发布者
+ * - Config.h: 统一配置管理
+ */
+
 #include <Arduino.h>
-#include <micro_ros_platformio.h>
-#include "ICM42688.h"
-#include <Wire.h>
-#include <rcl/rcl.h>
-#include <rclc/rclc.h>
-#include <rclc/executor.h>
+#include "Config.h"
+#include "ICM42688Sensor.h"
+#include "MicroROSManager.h"
+#include "IMUPublisher.h"
 
-#include <std_msgs/msg/string.h>
+// ========== 全局对象 ==========
+ICM42688Sensor imu_sensor(Wire, IMU_I2C_ADDRESS, I2C_SDA_PIN, I2C_SCL_PIN);
+MicroROSManager ros_manager(ROS_NODE_NAME, ROS_NAMESPACE);
+IMUPublisher imu_publisher(ros_manager, IMU_TOPIC_NAME, IMU_FRAME_ID);
 
-#include <TimeLib.h>
+// 定时器必须是全局变量，避免被销毁
+rcl_timer_t imu_timer;
 
-rclc_executor_t executor;
-rclc_support_t support;
-rcl_allocator_t allocator;
-rcl_node_t node;
-rcl_timer_t timer;
-
-// 添加发布者
-rcl_publisher_t time_publisher;
-std_msgs__msg__String time_msg;
-
-const int timeout_ms = 1000;
-static int64_t time_ms;
-static time_t time_seconds;
-
-// 为消息数据分配持久内存
-char time_msg_data[50];
-
-// 定时器回调函数
-void timer_callback(rcl_timer_t *timer, int64_t last_call_time)
+// ========== 定时器回调 ==========
+void imu_timer_callback(rcl_timer_t *timer, int64_t last_call_time)
 {
   (void)last_call_time;
-  if (timer != NULL)
-  {
-    // 发布当前时间到 ROS 2 话题
-    if (rmw_uros_epoch_synchronized()) {
-      time_ms = rmw_uros_epoch_millis();
-      time_seconds = time_ms / 1000;
-      setTime(time_seconds + 8 * 3600); // 转换为北京时间
-      
-      // 格式化时间字符串到持久内存
-      snprintf(time_msg_data, sizeof(time_msg_data), "%04d-%02d-%02d %02d:%02d:%02d", 
-               year(), month(), day(), hour(), minute(), second());
-      
-      // 设置要发布的消息
-      time_msg.data.data = time_msg_data;
-      time_msg.data.size = strlen(time_msg_data);
-      
-      // 发布消息
-      rcl_ret_t ret = rcl_publish(&time_publisher, &time_msg, NULL);
-      if (ret != RCL_RET_OK) {
-        Serial.print("Failed to publish time message, error code: ");
-        Serial.println(ret);
-      } else {
-        Serial.print("Published to ROS: ");
-        Serial.println(time_msg_data);
-      }
-    } else {
-      Serial.println("Time not synchronized, skipping publish");
-    }
-  }
+  (void)timer;
+  
+  // 更新传感器数据
+  imu_sensor.update();
+  
+  // 发布 IMU 数据
+  imu_publisher.publish(imu_sensor);
+  
+  // 注意: 不要在这里使用 Serial.print，会干扰 MicroROS 通信
 }
+
 
 void setup()
 {
-  Serial.begin(115200);
+  // ========== 1. 初始化串口（MicroROS 将占用）==========
+  Serial.begin(SERIAL_BAUD_RATE);
+  delay(2000);  // 等待稳定
   
-  // 设置通过串口进行MicroROS通信
-  set_microros_serial_transports(Serial);
-  delay(2000);
-  
-  Serial.println("Starting MicroROS Time Sync Node...");
-  
-  // 初始化内存分配器
-  allocator = rcl_get_default_allocator();
-  
-  // 创建初始化选项
-  rclc_support_init(&support, 0, NULL, &allocator);
-  
-  // 创建节点
-  rclc_node_init_default(&node, "example15_time_sync", "", &support);
-  
-  // 创建发布者
-  rcl_ret_t ret = rclc_publisher_init_default(
-    &time_publisher, 
-    &node,
-    ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String),
-    "microros_time");
-  
-  if (ret != RCL_RET_OK) {
-    Serial.print("Failed to create publisher, error code: ");
-    Serial.println(ret);
+  // ========== 2. 初始化 IMU 传感器 ==========
+  if (!imu_sensor.begin()) {
+    // 初始化失败，进入无限循环
     while(1) { delay(100); }
   }
   
-  // 创建定时器（1000ms间隔，每秒发布一次）
-  ret = rclc_timer_init_default(&timer, &support, RCL_MS_TO_NS(1000), timer_callback);
-  if (ret != RCL_RET_OK) {
-    Serial.print("Failed to create timer, error code: ");
-    Serial.println(ret);
+  imu_sensor.configure(
+    IMU_ACCEL_RANGE,
+    IMU_GYRO_RANGE,
+    IMU_ACCEL_ODR,
+    IMU_GYRO_ODR
+  );
+  
+  // ========== 3. 初始化 MicroROS ==========
+  if (!ros_manager.begin(Serial, 1)) {
     while(1) { delay(100); }
   }
   
-  // 创建执行器并添加定时器
-  rclc_executor_init(&executor, &support.context, 1, &allocator);
-  rclc_executor_add_timer(&executor, &timer);
-
-  // 初始化消息
-  time_msg.data.data = time_msg_data;
-  time_msg.data.capacity = sizeof(time_msg_data);
-  time_msg.data.size = 0;
-
-  Serial.println("MicroROS Node Started with Publisher!");
-  Serial.println("Topic: /microros_time");
-  Serial.println("Waiting for time synchronization...");
+  // ========== 4. 初始化 IMU 发布者 ==========
+  if (!imu_publisher.begin()) {
+    while(1) { delay(100); }
+  }
+  
+  // ========== 5. 创建定时器 ==========
+  rcl_ret_t ret = rclc_timer_init_default(
+    &imu_timer, 
+    ros_manager.getSupport(),
+    RCL_MS_TO_NS(IMU_PUBLISH_INTERVAL_MS),
+    imu_timer_callback
+  );
+  
+  if (ret != RCL_RET_OK) {
+    while(1) { delay(100); }
+  }
+  
+  // 将定时器添加到执行器
+  rclc_executor_add_timer(ros_manager.getExecutor(), &imu_timer);
+  
+  // 初始化完成（无 Serial 输出，避免干扰 MicroROS）
 }
+
+
 
 void loop()
 {
-  // 关键：必须定期运行执行器来处理消息
-  rclc_executor_spin_some(&executor, RCL_MS_TO_NS(100));
+  // ========== 1. 执行 ROS 回调 ==========
+  ros_manager.spin(RCL_MS_TO_NS(100));
   
-  // 同步时间
-  static unsigned long last_sync_attempt = 0;
-  if (!rmw_uros_epoch_synchronized())
-  {
-    if (millis() - last_sync_attempt > 5000) {
-      last_sync_attempt = millis();
-      Serial.println("Attempting time synchronization...");
-      rmw_uros_sync_session(timeout_ms);
-      if (rmw_uros_epoch_synchronized())
-      {
-        time_ms = rmw_uros_epoch_millis();
-        time_seconds = time_ms / 1000;
-        setTime(time_seconds + 8 * 3600); // 转换为北京时间
-        
-        Serial.println("Time synchronized successfully!");
-        
-        char time_buf[25];
-        snprintf(time_buf, sizeof(time_buf), "%04d-%02d-%02d %02d:%02d:%02d", 
-                 year(), month(), day(), hour(), minute(), second());
-        Serial.print("Current time: ");
-        Serial.println(time_buf);
-      }
-      else
-      {
-        Serial.println("Time synchronization failed, will retry...");
-      }
-    }
-  }
-  else
-  {
-    // 仅显示当前时间（不在回调中重复显示）
-    static unsigned long last_display = 0;
-    if (millis() - last_display > 5000) { // 每5秒显示一次
-      last_display = millis();
-      char time_buf[25];
-      snprintf(time_buf, sizeof(time_buf), "%04d-%02d-%02d %02d:%02d:%02d", 
-               year(), month(), day(), hour(), minute(), second());
-      Serial.print("Synchronized time: ");
-      Serial.println(time_buf);
-    }
-  }
+  // ========== 2. 时间同步 ==========
+  ros_manager.syncTime(
+    TIME_SYNC_TIMEOUT_MS,
+    TIME_SYNC_RETRY_INTERVAL_MS,
+    TIMEZONE_OFFSET_HOURS
+  );
+  
+  // 注意: 不要在这里使用 Serial.print，会干扰 MicroROS 通信
   
   delay(10);
 }
